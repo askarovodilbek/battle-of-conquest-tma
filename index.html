@@ -1,108 +1,1457 @@
-import json
-import random
-import ollama
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Battle of Conquest 3D — Royal Edition</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0b1120; color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    #viewport {
+      position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 1;
+    }
 
-BIOMES = ["forest", "winter", "desert", "volcano"]
-TOWER_POOL = ["warrior", "archer", "mage", "defense", "royal"]
-ENEMIES = ["red", "green", "yellow"]
+    /* ВЕРХНЯЯ ПАНЕЛЬ (HUD) */
+    .hud-top {
+      position: fixed; top: 0; left: 0; right: 0; height: 52px;
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 0 16px;
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.94) 0%, rgba(15, 23, 42, 0.78) 100%);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+      backdrop-filter: blur(8px);
+      z-index: 20; gap: 8px;
+    }
+    .hud-group { display: flex; align-items: center; gap: 8px; }
+    .gold-badge {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(180, 83, 9, 0.35));
+      border: 1px solid #f59e0b; color: #fde68a;
+      padding: 5px 12px; border-radius: 999px; font-weight: 800; font-size: 13px;
+      box-shadow: 0 0 12px rgba(245, 158, 11, 0.2);
+    }
+    .btn {
+      background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
+      border: 1px solid #60a5fa; color: #fff; padding: 7px 12px;
+      border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 12px;
+      transition: transform 0.1s, filter 0.15s;
+    }
+    .btn:hover { filter: brightness(1.12); }
+    .btn:active { transform: scale(0.96); }
+    .btn-gold { background: linear-gradient(180deg, #f59e0b 0%, #b45309 100%); border-color: #fcd34d; }
+    .btn-dark { background: rgba(30, 41, 59, 0.9); border: 1px solid #475569; }
 
-def get_chapter_names_from_local_ai():
-    """Запрашиваем у локальной Qwen 2.5 названия 12 глав по 30 уровней."""
-    prompt = (
-        "Придумай 12 коротких эпичных названий глав для средневековой тактической игры "
-        "про захват башен (по 30 уровней в каждой главе). Верни ТОЛЬКО JSON-список из 12 строк на русском языке."
-    )
-    try:
-        res = ollama.chat(
-            model="qwen2.5-coder:3b",
-            messages=[{"role": "user", "content": prompt}],
-            format="json"
-        )
-        data = json.loads(res["message"]["content"])
-        if isinstance(data, dict):
-            # Если модель вернула объект {"chapters": [...]}, достаём список
-            for v in data.values():
-                if isinstance(v, list) and len(v) >= 12:
-                    return v[:12]
-        elif isinstance(data, list) and len(data) >= 12:
-            return data[:12]
-    except Exception as e:
-        print(f"Локальный ИИ пропустил генерацию названий ({e}), используем базовые.")
+    .biome-pill {
+      position: fixed; top: 62px; left: 16px;
+      background: rgba(15, 23, 42, 0.82); border: 1px solid rgba(255,255,255,0.14);
+      padding: 5px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      color: #e2e8f0; z-index: 15; pointer-events: none;
+    }
+    .controls-hint {
+      position: fixed; top: 62px; right: 16px;
+      background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(255,255,255,0.1);
+      padding: 5px 12px; border-radius: 999px; font-size: 11px;
+      color: #94a3b8; z-index: 15; pointer-events: none;
+    }
 
-    return [f"Глава {i}: Земли Завоеваний" for i in range(1, 13)]
+    /* НИЖНЯЯ ПАНЕЛЬ ЗАКЛИНАНИЙ */
+    .spell-bar {
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 10px; padding: 8px 14px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 16px; backdrop-filter: blur(10px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      z-index: 20;
+    }
+    .spell-slot {
+      position: relative; width: 68px; height: 68px;
+      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+      border: 2px solid #475569; border-radius: 12px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      cursor: pointer; overflow: hidden; transition: all 0.15s;
+    }
+    .spell-slot:hover:not(.on-cd) { border-color: #38bdf8; transform: translateY(-3px); }
+    .spell-slot.armed { border-color: #fbbf24; box-shadow: 0 0 18px rgba(251, 191, 36, 0.75); transform: translateY(-4px); }
+    .spell-slot.active-buff { border-color: #4ade80; box-shadow: 0 0 16px rgba(74, 222, 128, 0.6); }
+    .spell-icon { font-size: 24px; line-height: 1; margin-bottom: 3px; }
+    .spell-name { font-size: 10px; font-weight: 700; color: #cbd5e1; }
+    .spell-key {
+      position: absolute; top: 3px; left: 5px; font-size: 9px; font-weight: 800;
+      color: #94a3b8; background: rgba(0,0,0,0.5); padding: 1px 4px; border-radius: 4px;
+    }
+    .spell-cd-mask {
+      position: absolute; inset: 0; background: rgba(2, 6, 23, 0.82);
+      display: none; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 15px; color: #f8fafc;
+    }
+    .spell-slot.on-cd .spell-cd-mask { display: flex; }
 
-def generate_360_levels():
-    print("Запрашиваем названия глав у локальной Qwen 2.5 Coder...")
-    chapters = get_chapter_names_from_local_ai()
-    levels = []
+    /* ПЛАВАЮЩИЕ ЧИСЛА ГАРНИЗОНА НАД 3D-БАШНЯМИ */
+    #labelsLayer {
+      position: fixed; inset: 0; pointer-events: none; z-index: 10; overflow: hidden;
+    }
+    .tower-tag {
+      position: absolute; transform: translate(-50%, -100%);
+      display: flex; flex-direction: column; align-items: center;
+      text-shadow: 0 2px 4px rgba(0,0,0,0.95);
+    }
+    .tag-pill {
+      padding: 2px 8px; border-radius: 999px; font-weight: 800; font-size: 12px;
+      color: #fff; border: 1.5px solid rgba(255,255,255,0.65);
+      box-shadow: 0 3px 8px rgba(0,0,0,0.55); white-space: nowrap;
+    }
+    .tag-sub {
+      font-size: 9px; font-weight: 700; color: #e2e8f0; margin-top: 1px;
+      background: rgba(15, 23, 42, 0.72); padding: 0 5px; border-radius: 4px;
+    }
 
-    for lvl in range(1, 361):
-        chapter_idx = (lvl - 1) // 30
-        biome = BIOMES[chapter_idx % len(BIOMES)]
-        chapter_title = chapters[chapter_idx]
+    /* МОДАЛЬНЫЕ ОКНА */
+    .overlay {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.85);
+      display: none; align-items: center; justify-content: center; z-index: 40; padding: 16px;
+      backdrop-filter: blur(4px);
+    }
+    .panel {
+      background: #1e293b; border: 2px solid #475569; border-radius: 16px;
+      width: 100%; max-width: 720px; max-height: 88vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    .panel-header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 18px; background: #0f172a; border-bottom: 1px solid #334155;
+    }
+    .panel-body {
+      padding: 14px; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+    }
+    .upg-card {
+      background: #0f172a; border: 1px solid #334155; border-radius: 12px;
+      padding: 11px 13px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .upg-info h4 { font-size: 13px; margin-bottom: 3px; }
+    .upg-info p { font-size: 11px; color: #94a3b8; }
+    .upg-lvl { color: #38bdf8; font-weight: 800; }
+    .upg-btn {
+      background: #16a34a; border: 1px solid #4ade80; color: #fff; padding: 7px 12px;
+      border-radius: 8px; font-weight: 800; font-size: 12px; cursor: pointer; min-width: 84px;
+    }
+    .upg-btn:disabled { background: #334155; border-color: #475569; color: #64748b; cursor: not-allowed; }
+    .levels-grid {
+      padding: 14px; overflow-y: auto; display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 8px;
+    }
+    .lvl-cell {
+      background: #0f172a; border: 1px solid #334155; color: #f8fafc;
+      padding: 10px 0; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; text-align: center;
+    }
+    .lvl-cell.current { border-color: #38bdf8; background: #1d4ed8; }
+    .lvl-cell.locked { opacity: 0.35; cursor: not-allowed; }
+    .modal-box {
+      background: #1e293b; padding: 24px; border-radius: 18px; text-align: center;
+      border: 2px solid #475569; width: 340px;
+    }
+    .modal-box h2 { margin-bottom: 8px; font-size: 22px; }
+    .modal-box p { color: #94a3b8; font-size: 13px; margin-bottom: 18px; }
+  </style>
+</head>
+<body>
 
-        # Количество башен на карте растёт от 6 до 12
-        tower_count = min(12, 6 + (lvl // 45))
-        enemy_factions_count = 1 if lvl < 15 else (2 if lvl < 70 else 3)
-        active_enemies = ENEMIES[:enemy_factions_count]
+  <div class="hud-top">
+    <div class="hud-group">
+      <button class="btn btn-dark" onclick="openLevels()">🗺️ Ур. <span id="lvlNum">1</span>/360</button>
+      <button class="btn btn-dark" id="diffBtn" onclick="cycleDifficulty()">Сложность: Обычная</button>
+      <span class="gold-badge">🪙 <span id="goldText">150</span></span>
+    </div>
+    <div class="hud-group">
+      <span id="timerText" style="font-size:13px; font-weight:800; color:#e2e8f0; margin-right:4px;">⏱ 03:00</span>
+      <button class="btn btn-dark" id="soundBtn" onclick="toggleSound()">🔊</button>
+      <button class="btn btn-gold" onclick="openUpgrades()">⚒️ Прокачка (50 LVL)</button>
+      <button class="btn btn-dark" onclick="exportSave()" title="Скачать файл сохранения">💾 Сейв</button>
+      <button class="btn btn-dark" onclick="document.getElementById('importFile').click()" title="Загрузить сохранение">📂</button>
+      <input type="file" id="importFile" accept=".json" style="display:none" onchange="importSave(event)" />
+      <button class="btn" onclick="initLevel()">↻</button>
+    </div>
+  </div>
 
-        towers = []
-        # 1. Стартовые башни игрока (левый фланг)
-        player_towers = 1 if lvl % 5 == 0 else 2
-        for i in range(player_towers):
-            towers.append({
-                "id": len(towers),
-                "rx": round(random.uniform(0.10, 0.22), 3),
-                "ry": round(0.25 + i * 0.50 if player_towers == 2 else 0.50, 3),
-                "owner": "player",
-                "type": "warrior" if i == 0 else random.choice(["archer", "defense"]),
-                "units": 24 + (lvl // 20),
-                "level": 1
-            })
+  <div class="biome-pill" id="biomeLabel">🌲 Глава 1 • Изумрудный лес</div>
+  <div class="controls-hint">ЛКМ: выделить свои башни и отправить армию • ПКМ: вращать камеру • Колёсико: зум • 1–5: заклинания</div>
 
-        # 2. Вражеские башни (правый и центральный фланги)
-        for idx, faction in enumerate(active_enemies):
-            base_units = int(18 + lvl * 0.22)
-            t_type = random.choice(TOWER_POOL) if lvl > 10 else random.choice(["warrior", "archer"])
-            towers.append({
-                "id": len(towers),
-                "rx": round(random.uniform(0.72, 0.89), 3),
-                "ry": round(0.20 + (idx * 0.30), 3),
-                "owner": faction,
-                "type": t_type,
-                "units": base_units,
-                "level": 2 if lvl > 120 else 1
-            })
+  <div id="viewport"></div>
+  <div id="labelsLayer"></div>
 
-        # 3. Нейтральные стратегические башни в центре (включая Королевские AoE и Магов)
-        while len(towers) < tower_count:
-            rx = round(random.uniform(0.32, 0.68), 3)
-            ry = round(random.uniform(0.16, 0.84), 3)
-            # Проверка, чтобы башни не накладывались друг на друга
-            if all(abs(t["rx"] - rx) > 0.11 or abs(t["ry"] - ry) > 0.14 for t in towers):
-                t_type = "royal" if (lvl > 8 and len(towers) == player_towers + len(active_enemies)) else random.choice(TOWER_POOL)
-                towers.append({
-                    "id": len(towers),
-                    "rx": rx,
-                    "ry": ry,
-                    "owner": "neutral",
-                    "type": t_type,
-                    "units": random.randint(10, 22 + lvl // 15),
-                    "level": 2 if t_type == "royal" else 1
-                })
+  <!-- НИЖНЯЯ ПАНЕЛЬ 5 ЗАКЛИНАНИЙ -->
+  <div class="spell-bar">
+    <div class="spell-slot" id="spell_fireball" onclick="triggerSpell('fireball')">
+      <span class="spell-key">1</span>
+      <span class="spell-icon">☄️</span>
+      <span class="spell-name">Огн. шар</span>
+      <div class="spell-cd-mask" id="cd_fireball">14</div>
+    </div>
+    <div class="spell-slot" id="spell_freeze" onclick="triggerSpell('freeze')">
+      <span class="spell-key">2</span>
+      <span class="spell-icon">❄️</span>
+      <span class="spell-name">Заморозка</span>
+      <div class="spell-cd-mask" id="cd_freeze">16</div>
+    </div>
+    <div class="spell-slot" id="spell_speed" onclick="triggerSpell('speed')">
+      <span class="spell-key">3</span>
+      <span class="spell-icon">⚡</span>
+      <span class="spell-name">Скорость</span>
+      <div class="spell-cd-mask" id="cd_speed">18</div>
+    </div>
+    <div class="spell-slot" id="spell_power" onclick="triggerSpell('power')">
+      <span class="spell-key">4</span>
+      <span class="spell-icon">⚔️</span>
+      <span class="spell-name">Сила</span>
+      <div class="spell-cd-mask" id="cd_power">18</div>
+    </div>
+    <div class="spell-slot" id="spell_shield" onclick="triggerSpell('shield')">
+      <span class="spell-key">5</span>
+      <span class="spell-icon">🛡️</span>
+      <span class="spell-name">Щит башен</span>
+      <div class="spell-cd-mask" id="cd_shield">20</div>
+    </div>
+  </div>
 
-        levels.append({
-            "level": lvl,
-            "chapter": chapter_title,
-            "biome": biome,
-            "timeLimit": max(110, 190 - (lvl // 6)),
-            "towers": towers
-        })
+  <!-- ОКНО ПРОКАЧКИ 50 LVL -->
+  <div id="upgradeOverlay" class="overlay">
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <strong style="font-size:16px;">⚒️ Кузница и Академия (Макс. 50 LVL)</strong>
+          <div style="font-size:12px; color:#94a3b8;">Постоянные улучшения для всех твоих башен, воинов и заклинаний</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span class="gold-badge">🪙 <span id="goldTextModal">150</span></span>
+          <button class="btn" style="background:#dc2626; border-color:#f87171;" onclick="closeUpgrades()">✕</button>
+        </div>
+      </div>
+      <div class="panel-body" id="upgradeList"></div>
+    </div>
+  </div>
 
-    with open("levels.json", "w", encoding="utf-8") as f:
-        json.dump(levels, f, ensure_ascii=False, indent=2)
+  <!-- ОКНО ВЫБОРА УРОВНЯ 1 - 360 -->
+  <div id="levelsOverlay" class="overlay">
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <strong style="font-size:16px;">🗺️ Карта кампании (360 уровней • 4 биома)</strong>
+          <div style="font-size:12px; color:#94a3b8;">Открыто уровней: <span id="maxUnlockedText">1</span> / 360</div>
+        </div>
+        <button class="btn" style="background:#dc2626; border-color:#f87171;" onclick="closeLevels()">✕</button>
+      </div>
+      <div class="levels-grid" id="levelsGrid"></div>
+    </div>
+  </div>
 
-    print(f"Готово! Сгенерировано {len(levels)} уровней в файл levels.json.")
+  <!-- ИТОГ СРАЖЕНИЯ -->
+  <div id="endModal" class="overlay">
+    <div class="modal-box">
+      <h2 id="endTitle">🏆 Победа!</h2>
+      <p id="endDesc">Награда: +120 золота</p>
+      <div style="display:flex; gap:10px;">
+        <button class="btn btn-gold" style="flex:1; padding:11px;" onclick="document.getElementById('endModal').style.display='none'; openUpgrades();">Прокачать</button>
+        <button class="btn" style="flex:1; padding:11px;" onclick="nextLevel()">Дальше →</button>
+      </div>
+    </div>
+  </div>
 
-if __name__ == "__main__":
-    generate_360_levels()
+  <script>
+    // ========================================================
+    // 1. ЗВУКОВОЙ СИНТЕЗАТОР (WEB AUDIO API)
+    // ========================================================
+    var audioCtx = null;
+    var soundEnabled = true;
+
+    function initAudio() {
+      if (!audioCtx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    }
+
+    function toggleSound() {
+      soundEnabled = !soundEnabled;
+      document.getElementById('soundBtn').innerText = soundEnabled ? '🔊' : '🔇';
+      if (soundEnabled) { initAudio(); playTone(520, 'sine', 0.08, 0.12); }
+    }
+
+    function playTone(freq, type, duration, vol, slideTo) {
+      if (!soundEnabled) return;
+      initAudio();
+      if (!audioCtx) return;
+      var now = audioCtx.currentTime;
+      var osc = audioCtx.createOscillator();
+      var gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+      gain.gain.setValueAtTime(vol || 0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    }
+
+    var SFX = {
+      march:    function() { playTone(320, 'triangle', 0.12, 0.12, 580); },
+      capture:  function() { playTone(440, 'triangle', 0.12, 0.18); setTimeout(function() { playTone(660, 'triangle', 0.18, 0.18); }, 90); },
+      aoe:      function() { playTone(130, 'sawtooth', 0.28, 0.18, 38); },
+      fireball: function() { playTone(220, 'sawtooth', 0.45, 0.25, 35); },
+      freeze:   function() { playTone(880, 'sine', 0.35, 0.18, 420); },
+      buff:     function() { playTone(440, 'sine', 0.14, 0.16); setTimeout(function() { playTone(660, 'sine', 0.18, 0.16); }, 70); setTimeout(function() { playTone(880, 'sine', 0.22, 0.16); }, 140); },
+      upgrade:  function() { playTone(523, 'sine', 0.1, 0.15); setTimeout(function() { playTone(784, 'sine', 0.18, 0.15); }, 80); },
+      win:      function() { [523, 659, 784, 1046].forEach(function(f, i) { setTimeout(function() { playTone(f, 'triangle', 0.22, 0.18); }, i * 100); }); },
+      lose:     function() { [330, 293, 246, 196].forEach(function(f, i) { setTimeout(function() { playTone(f, 'sawtooth', 0.24, 0.14); }, i * 130); }); }
+    };
+
+    // ========================================================
+    // 2. ВЕЧНОЕ СОХРАНЕНИЕ ПРОГРЕССА + АВТОМИГРАЦИЯ + ЭКСПОРТ
+    // ========================================================
+    var MASTER_SAVE_KEY = 'battle_of_conquest_3d_master';
+    var DEFAULT_SAVE = {
+      gold: 150, stage: 1, maxStage: 1, diffIndex: 0,
+      upgrades: { towerAtk: 1, towerDef: 1, towerSpd: 1, unitAtk: 1, unitDef: 1, unitSpd: 1 }
+    };
+
+    function loadMasterSave() {
+      var keys = [MASTER_SAVE_KEY, 'boc_2d_art_v1', 'boc_2d_v5', 'boc_2d_v4', 'boc_2d_v3', 'boc_2d_v2', 'boc_2d_save'];
+      for (var i = 0; i < keys.length; i++) {
+        try {
+          var raw = localStorage.getItem(keys[i]);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.upgrades) {
+              if (!parsed.maxStage) parsed.maxStage = parsed.stage || 1;
+              return parsed;
+            }
+          }
+        } catch (e) {}
+      }
+      return JSON.parse(JSON.stringify(DEFAULT_SAVE));
+    }
+
+    var save = loadMasterSave();
+    function persist() {
+      try { localStorage.setItem(MASTER_SAVE_KEY, JSON.stringify(save)); } catch (e) {}
+    }
+    persist();
+
+    function exportSave() {
+      var blob = new Blob([JSON.stringify(save, null, 2)], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'battle_conquest_lvl' + save.stage + '_save.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function importSave(event) {
+      var file = event.target.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          var data = JSON.parse(e.target.result);
+          if (data && data.upgrades) {
+            save = data;
+            if (!save.maxStage) save.maxStage = save.stage || 1;
+            persist();
+            syncHUD();
+            initLevel();
+            alert('Сохранение успешно загружено! Уровень: ' + save.stage + ', Золото: ' + save.gold);
+          }
+        } catch (err) {
+          alert('Ошибка чтения файла сохранения.');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    var DIFFICULTIES = [
+      { name: 'Обычная', enemyMult: 1.0, goldMult: 1.0 },
+      { name: 'Сложная', enemyMult: 1.35, goldMult: 1.5 },
+      { name: 'Кошмар',  enemyMult: 1.85, goldMult: 2.2 }
+    ];
+
+    var UPGRADE_META = [
+      { key: 'towerAtk', title: '🏰 Атака башен',     desc: '+2.5% урона гарнизона и AoE-залпов' },
+      { key: 'towerDef', title: '🛡️ Защита башен',    desc: '+2.0% брони стен против штурма' },
+      { key: 'towerSpd', title: '⚡ Скорость башен',  desc: '+2.0% скорости прироста воинов' },
+      { key: 'unitAtk',  title: '⚔️ Сила воинов',     desc: '+2.5% урона отрядов при атаке' },
+      { key: 'unitDef',  title: '🦺 Защита воинов',   desc: '+2.2% живучести отрядов на марше' },
+      { key: 'unitSpd',  title: '👟 Скорость воинов', desc: '+1.6% скорости бега всех юнитов' }
+    ];
+
+    function getUpgradeCost(lvl) {
+      return Math.floor(40 + lvl * 28 + Math.pow(lvl, 1.45) * 4);
+    }
+
+    function getPlayerBonuses() {
+      var u = save.upgrades;
+      return {
+        towerAtk: 1 + (u.towerAtk - 1) * 0.025,
+        towerDef: 1 + (u.towerDef - 1) * 0.020,
+        towerSpd: 1 + (u.towerSpd - 1) * 0.020,
+        unitAtk:  1 + (u.unitAtk - 1) * 0.025,
+        unitDef:  1 + (u.unitDef - 1) * 0.022,
+        unitSpd:  1 + (u.unitSpd - 1) * 0.016
+      };
+    }
+
+    // ========================================================
+    // 3. НАСТРОЙКА 3D-СЦЕНЫ THREE.JS, СВЕТА И БИОМОВ
+    // ========================================================
+    var BIOMES = [
+      { name: '🌲 Изумрудный лес',   ground: 0x2d5a27, fog: 0x162b14, road: 0x8c6d46, prop: 0x1a3c17, wall: 0x64748b },
+      { name: '❄️ Ледяные пустоши',  ground: 0x94a3b8, fog: 0x1e293b, road: 0x475569, prop: 0xe2e8f0, wall: 0xcbd5e1 },
+      { name: '🏜️ Золотая пустыня',  ground: 0xb4833e, fog: 0x452c12, road: 0x785224, prop: 0x854d0e, wall: 0x78350f },
+      { name: '🌋 Пепельные земли',  ground: 0x3b2326, fog: 0x1c0f11, road: 0x57534e, prop: 0xea580c, wall: 0x292524 }
+    ];
+
+    var FACTIONS = {
+      neutral: { hex: 0x64748b, darkHex: 0x334155, css: '#64748b' },
+      player:  { hex: 0x2563eb, darkHex: 0x1e3a8a, css: '#2563eb' },
+      red:     { hex: 0xdc2626, darkHex: 0x7f1d1d, css: '#dc2626' },
+      green:   { hex: 0x16a34a, darkHex: 0x14532d, css: '#16a34a' },
+      yellow:  { hex: 0xd97706, darkHex: 0x78350f, css: '#d97706' }
+    };
+
+    var TOWER_TYPES = {
+      warrior: { label: 'Воины',    speed: 9.2,  power: 1.0,  defense: 1.0,  regen: 1.25, baseAoe: 0 },
+      archer:  { label: 'Лучники',  speed: 15.2, power: 0.88, defense: 1.0,  regen: 1.35, baseAoe: 0 },
+      mage:    { label: 'Маги',     speed: 6.8,  power: 2.25, defense: 1.0,  regen: 1.10, baseAoe: 0 },
+      defense: { label: 'Крепость', speed: 8.4,  power: 0.95, defense: 0.56, regen: 1.20, baseAoe: 0 },
+      royal:   { label: 'Замок',    speed: 9.0,  power: 1.35, defense: 0.72, regen: 1.35, baseAoe: 7.5 }
+    };
+
+    var TOWER_POOL = ['warrior', 'archer', 'mage', 'defense', 'royal'];
+    var ENEMY_FACTIONS = ['red', 'green', 'yellow'];
+
+    function mulberry32(seed) {
+      return function() {
+        var t = seed += 0x6D2B79F5;
+        t = Math.imul(t ^ t >>> 15, t | 1);
+        t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+    }
+
+    var viewport = document.getElementById('viewport');
+    var scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x162b14, 0.011);
+
+    var camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 200);
+    var camAngle = 0;
+    var camDist = 44;
+    var camHeight = 36;
+
+    function updateCameraTransform() {
+      camera.position.set(Math.sin(camAngle) * camDist, camHeight, Math.cos(camAngle) * camDist);
+      camera.lookAt(0, 0, 1.5);
+    }
+    updateCameraTransform();
+
+    var renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    viewport.appendChild(renderer.domElement);
+
+    var hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.75);
+    scene.add(hemiLight);
+
+    var dirLight = new THREE.DirectionalLight(0xfffbeb, 0.95);
+    dirLight.position.set(22, 38, 24);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.camera.near = 5;
+    dirLight.shadow.camera.far = 110;
+    var dCam = 34;
+    dirLight.shadow.camera.left = -dCam;
+    dirLight.shadow.camera.right = dCam;
+    dirLight.shadow.camera.top = dCam;
+    dirLight.shadow.camera.bottom = -dCam;
+    scene.add(dirLight);
+
+    // Игровая платформа (остров)
+    var groundGeo = new THREE.BoxGeometry(56, 1.6, 34);
+    var groundMat = new THREE.MeshStandardMaterial({ color: 0x2d5a27, roughness: 0.85 });
+    var groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.position.y = -0.8;
+    groundMesh.receiveShadow = true;
+    scene.add(groundMesh);
+
+    var borderGeo = new THREE.BoxGeometry(57.2, 1.2, 35.2);
+    var borderMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 });
+    var borderMesh = new THREE.Mesh(borderGeo, borderMat);
+    borderMesh.position.y = -1.1;
+    scene.add(borderMesh);
+
+    // Группы объектов уровня
+    var levelGroup = new THREE.Group();
+    scene.add(levelGroup);
+
+    var fxGroup = new THREE.Group();
+    scene.add(fxGroup);
+
+    // 3D-курсор прицеливания заклинаний и линии приказов
+    var spellCursorRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.2, 4.7, 36),
+      new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide })
+    );
+    spellCursorRing.rotation.x = -Math.PI / 2;
+    spellCursorRing.position.y = 0.08;
+    spellCursorRing.visible = false;
+    scene.add(spellCursorRing);
+
+    var orderLinesGroup = new THREE.Group();
+    scene.add(orderLinesGroup);
+
+    // ========================================================
+    // 4. СОСТОЯНИЕ ИГРЫ И ЗАКЛИНАНИЙ
+    // ========================================================
+    var towers = [];
+    var walls = [];
+    var squads = [];
+    var particles = [];
+    var selectedTowers = [];
+    var isDragging = false;
+    var pointerWorld = new THREE.Vector3();
+    var armedSpell = null;
+
+    var SPELLS = {
+      fireball: { cd: 14, timer: 0, activeTimer: 0, targeted: true },
+      freeze:   { cd: 16, timer: 0, activeTimer: 0, targeted: true },
+      speed:    { cd: 18, timer: 0, activeTimer: 0, targeted: false, duration: 8 },
+      power:    { cd: 18, timer: 0, activeTimer: 0, targeted: false, duration: 8 },
+      shield:   { cd: 20, timer: 0, activeTimer: 0, targeted: false, duration: 8 }
+    };
+
+    var timeLeft = 180;
+    var gameOver = false;
+    var lastTime = performance.now();
+    var animTime = 0;
+    var aiTimer = 0;
+
+    function syncHUD() {
+      document.getElementById('goldText').innerText = save.gold;
+      document.getElementById('goldTextModal').innerText = save.gold;
+      document.getElementById('lvlNum').innerText = save.stage;
+      document.getElementById('diffBtn').innerText = 'Сложность: ' + DIFFICULTIES[save.diffIndex].name;
+    }
+
+    function cycleDifficulty() {
+      save.diffIndex = (save.diffIndex + 1) % DIFFICULTIES.length;
+      persist();
+      syncHUD();
+      initLevel();
+    }
+
+    function openUpgrades() { renderUpgrades(); document.getElementById('upgradeOverlay').style.display = 'flex'; }
+    function closeUpgrades() { document.getElementById('upgradeOverlay').style.display = 'none'; }
+
+    function buyUpgrade(key) {
+      var curLvl = save.upgrades[key];
+      if (curLvl >= 50) return;
+      var cost = getUpgradeCost(curLvl);
+      if (save.gold < cost) return;
+      save.gold -= cost;
+      save.upgrades[key] += 1;
+      persist();
+      syncHUD();
+      renderUpgrades();
+      SFX.upgrade();
+    }
+
+    function renderUpgrades() {
+      var list = document.getElementById('upgradeList');
+      list.innerHTML = '';
+      UPGRADE_META.forEach(function(item) {
+        var lvl = save.upgrades[item.key];
+        var isMax = lvl >= 50;
+        var cost = getUpgradeCost(lvl);
+        var canBuy = !isMax && save.gold >= cost;
+        var card = document.createElement('div');
+        card.className = 'upg-card';
+        card.innerHTML =
+          '<div class="upg-info">' +
+            '<h4>' + item.title + ' <span class="upg-lvl">Lv.' + lvl + '/50</span></h4>' +
+            '<p>' + item.desc + '</p>' +
+          '</div>' +
+          '<button class="upg-btn" ' + (canBuy ? '' : 'disabled') + ' onclick="buyUpgrade(\'' + item.key + '\')">' +
+            (isMax ? 'MAX' : '🪙 ' + cost) +
+          '</button>';
+        list.appendChild(card);
+      });
+    }
+
+    function openLevels() {
+      document.getElementById('maxUnlockedText').innerText = save.maxStage;
+      var grid = document.getElementById('levelsGrid');
+      grid.innerHTML = '';
+      for (var i = 1; i <= 360; i++) {
+        (function(lvlIndex) {
+          var cell = document.createElement('div');
+          var unlocked = lvlIndex <= save.maxStage;
+          cell.className = 'lvl-cell' + (lvlIndex === save.stage ? ' current' : '') + (!unlocked ? ' locked' : '');
+          cell.innerText = lvlIndex;
+          if (unlocked) {
+            cell.onclick = function() {
+              save.stage = lvlIndex;
+              persist();
+              closeLevels();
+              initLevel();
+            };
+          }
+          grid.appendChild(cell);
+        })(i);
+      }
+      document.getElementById('levelsOverlay').style.display = 'flex';
+    }
+    function closeLevels() { document.getElementById('levelsOverlay').style.display = 'none'; }
+
+    // ========================================================
+    // 5. ПОСТРОЕНИЕ 3D-МОДЕЛЕЙ ЭВОЛЮЦИОНИРУЮЩИХ БАШЕН
+    // ========================================================
+    function getEvolutionTier(units) {
+      if (units >= 60) return 4;
+      if (units >= 35) return 3;
+      if (units >= 15) return 2;
+      return 1;
+    }
+
+    // Расчёт текущего радиуса Королевской AoE-башни (растёт до потолка в 80 человек)
+    function getRoyalAoeRadius(t) {
+      if (t.type !== 'royal') return 0;
+      var cappedUnits = Math.min(80, Math.max(0, t.units));
+      return TOWER_TYPES.royal.baseAoe + (cappedUnits / 80) * 5.2;
+    }
+
+    function buildTower3DMesh(t) {
+      if (t.meshGroup) levelGroup.remove(t.meshGroup);
+      var grp = new THREE.Group();
+      grp.position.set(t.x, 0, t.z);
+
+      var f = FACTIONS[t.owner] || FACTIONS.neutral;
+      var tier = getEvolutionTier(t.units);
+      var stoneMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.8 });
+      var facMat = new THREE.MeshStandardMaterial({ color: f.hex, roughness: 0.45 });
+      var darkMat = new THREE.MeshStandardMaterial({ color: f.darkHex, roughness: 0.6 });
+      var goldMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.6, roughness: 0.25 });
+
+      // Фундамент
+      var baseCyl = new THREE.Mesh(new THREE.CylinderGeometry(2.1 + tier * 0.15, 2.5 + tier * 0.15, 0.7, 12), stoneMat);
+      baseCyl.position.y = 0.35;
+      baseCyl.castShadow = true;
+      baseCyl.receiveShadow = true;
+      grp.add(baseCyl);
+
+      var h = 2.0 + tier * 0.85;
+
+      if (t.type === 'warrior') {
+        var body = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.75, h, 8), facMat);
+        body.position.y = 0.7 + h / 2;
+        body.castShadow = true;
+        grp.add(body);
+
+        // Зубцы по периметру
+        for (var b = 0; b < 6; b++) {
+          var ang = (b / 6) * Math.PI * 2;
+          var merlon = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.55, 0.45), darkMat);
+          merlon.position.set(Math.cos(ang) * 1.35, 0.7 + h + 0.25, Math.sin(ang) * 1.35);
+          grp.add(merlon);
+        }
+        if (tier >= 3) {
+          var upper = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.1, 1.3, 8), goldMat);
+          upper.position.y = 0.7 + h + 0.6;
+          grp.add(upper);
+        }
+      }
+      else if (t.type === 'archer') {
+        var shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.45, h + 0.7, 8), facMat);
+        shaft.position.y = 0.7 + (h + 0.7) / 2;
+        shaft.castShadow = true;
+        grp.add(shaft);
+
+        var roof = new THREE.Mesh(new THREE.ConeGeometry(1.75, 2.1 + tier * 0.2, 8), darkMat);
+        roof.position.y = 0.7 + h + 1.7;
+        roof.castShadow = true;
+        grp.add(roof);
+
+        if (tier >= 2) {
+          var flag = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.5, 0.1), goldMat);
+          flag.position.set(0.55, 0.7 + h + 2.8, 0);
+          grp.add(flag);
+        }
+      }
+      else if (t.type === 'mage') {
+        var obs = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.6, h, 10), darkMat);
+        obs.position.y = 0.7 + h / 2;
+        obs.castShadow = true;
+        grp.add(obs);
+
+        // Парящий вращающийся 3D-кристалл магов
+        var crystal = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.75 + tier * 0.14, 0),
+          new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.8 })
+        );
+        crystal.position.y = 0.7 + h + 1.4;
+        grp.add(crystal);
+        t.crystalMesh = crystal;
+      }
+      else if (t.type === 'defense') {
+        var keep = new THREE.Mesh(new THREE.BoxGeometry(3.1 + tier * 0.2, h * 0.85, 3.1 + tier * 0.2), facMat);
+        keep.position.y = 0.7 + (h * 0.85) / 2;
+        keep.castShadow = true;
+        grp.add(keep);
+
+        // 4 угловых бастиона
+        var off = 1.45 + tier * 0.1;
+        [[-off, -off], [off, -off], [-off, off], [off, off]].forEach(function(pt) {
+          var corner = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, h + 0.5, 8), stoneMat);
+          corner.position.set(pt[0], 0.7 + (h + 0.5) / 2, pt[1]);
+          corner.castShadow = true;
+          grp.add(corner);
+        });
+      }
+      else if (t.type === 'royal') {
+        // КОРОЛЕВСКИЙ ЗАМОК С РАСШИРЯЮЩЕЙСЯ ОБЛАСТЬЮ ДО 80 ЧЕЛОВЕК
+        var citadel = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 2.2, h + 0.4, 12), facMat);
+        citadel.position.y = 0.7 + (h + 0.4) / 2;
+        citadel.castShadow = true;
+        grp.add(citadel);
+
+        var crown = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.1, 1.1, 8), goldMat);
+        crown.position.y = 0.7 + h + 0.9;
+        grp.add(crown);
+
+        if (tier >= 2) {
+          for (var s = 0; s < 4; s++) {
+            var sAng = (s / 4) * Math.PI * 2 + Math.PI / 4;
+            var turret = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, h * 0.95, 8), goldMat);
+            turret.position.set(Math.cos(sAng) * 2.15, 0.7 + (h * 0.95) / 2, Math.sin(sAng) * 2.15);
+            grp.add(turret);
+          }
+        }
+
+        // 3D-кольцо зоны обстрела на земле
+        var aoeR = getRoyalAoeRadius(t);
+        var ring = new THREE.Mesh(
+          new THREE.RingGeometry(aoeR - 0.28, aoeR, 48),
+          new THREE.MeshBasicMaterial({ color: t.owner === 'neutral' ? 0xfbbf24 : f.hex, side: THREE.DoubleSide, transparent: true, opacity: 0.55 })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.06;
+        grp.add(ring);
+        t.aoeRing = ring;
+      }
+
+      // 3D-купол заклинания «Щит» (скрыт, пока не активирован щит)
+      var shieldDome = new THREE.Mesh(
+        new THREE.SphereGeometry(3.2, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.28, wireframe: true })
+      );
+      shieldDome.visible = false;
+      grp.add(shieldDome);
+      t.shieldDome = shieldDome;
+
+      // 3D-ледяной блок при заморозке
+      var iceBlock = new THREE.Mesh(
+        new THREE.BoxGeometry(3.8, h + 2.2, 3.8),
+        new THREE.MeshStandardMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45, roughness: 0.1 })
+      );
+      iceBlock.position.y = (h + 2.2) / 2;
+      iceBlock.visible = false;
+      grp.add(iceBlock);
+      t.iceBlock = iceBlock;
+
+      // Кольцо выделения мышью
+      var selRing = new THREE.Mesh(
+        new THREE.RingGeometry(2.6, 3.0, 32),
+        new THREE.MeshBasicMaterial({ color: 0x60a5fa, side: THREE.DoubleSide })
+      );
+      selRing.rotation.x = -Math.PI / 2;
+      selRing.position.y = 0.09;
+      selRing.visible = false;
+      grp.add(selRing);
+      t.selRing = selRing;
+
+      t.builtTier = tier;
+      t.builtOwner = t.owner;
+      t.meshGroup = grp;
+      levelGroup.add(grp);
+    }
+
+    // ========================================================
+    // 6. ГЕНЕРАТОР 360 УРОВНЕЙ И 4 БИОМОВ
+    // ========================================================
+    function initLevel() {
+      document.getElementById('endModal').style.display = 'none';
+      syncHUD();
+      gameOver = false;
+      armedSpell = null;
+      selectedTowers = [];
+      isDragging = false;
+
+      // Очистка 3D-групп
+      while (levelGroup.children.length) levelGroup.remove(levelGroup.children[0]);
+      while (fxGroup.children.length) fxGroup.remove(fxGroup.children[0]);
+      while (orderLinesGroup.children.length) orderLinesGroup.remove(orderLinesGroup.children[0]);
+      document.getElementById('labelsLayer').innerHTML = '';
+
+      towers = [];
+      walls = [];
+      squads = [];
+      particles = [];
+
+      Object.keys(SPELLS).forEach(function(k) {
+        SPELLS[k].timer = 0;
+        SPELLS[k].activeTimer = 0;
+      });
+
+      var lvl = Number(save.stage) || 1;
+      var chapter = Math.floor((lvl - 1) / 30) + 1;
+      var biome = BIOMES[(chapter - 1) % BIOMES.length];
+
+      groundMat.color.setHex(biome.ground);
+      scene.fog.color.setHex(biome.fog);
+      document.getElementById('biomeLabel').innerText = 'Глава ' + chapter + ' • ' + biome.name + ' • Уровень ' + lvl + '/360';
+
+      timeLeft = Math.max(120, 195 - Math.floor(lvl / 5));
+      var rng = mulberry32(lvl * 9973);
+      var stageScale = 1 + (lvl - 1) * 0.05;
+      var enemyStart = Math.round(16 * stageScale * DIFFICULTIES[save.diffIndex].enemyMult);
+
+      // 1. Башни игрока (левый фланг)
+      var pCount = (lvl % 4 === 0) ? 1 : 2;
+      for (var i = 0; i < pCount; i++) {
+        var pt = {
+          id: towers.length,
+          x: -20 + rng() * 3,
+          z: pCount === 1 ? 0 : (-7.5 + i * 15),
+          owner: 'player',
+          type: i === 0 ? 'warrior' : (rng() > 0.5 ? 'archer' : 'defense'),
+          units: 22 + Math.floor(lvl / 14),
+          max: 80,
+          aoeCd: 0,
+          freezeTimer: 0
+        };
+        towers.push(pt);
+      }
+
+      // 2. Вражеские фракции (правый фланг)
+      var activeEnemies = lvl < 8 ? ['red'] : (lvl < 35 ? ['red', 'green'] : ENEMY_FACTIONS);
+      activeEnemies.forEach(function(faction, idx) {
+        var zSlot = activeEnemies.length === 1 ? 0 : (activeEnemies.length === 2 ? (-7.5 + idx * 15) : (-9.5 + idx * 9.5));
+        var tType = lvl < 5 ? 'warrior' : TOWER_POOL[Math.floor(rng() * TOWER_POOL.length)];
+        towers.push({
+          id: towers.length,
+          x: 20 - rng() * 3,
+          z: zSlot,
+          owner: faction,
+          type: tType,
+          units: Math.min(80, enemyStart),
+          max: 80,
+          aoeCd: 0,
+          freezeTimer: 0
+        });
+      });
+
+      // 3. Нейтральные башни в центре (включая Королевский замок с областью до 80 юнитов)
+      var totalTowers = Math.min(10, 6 + Math.floor(lvl / 45));
+      var guard = 0;
+      while (towers.length < totalTowers && guard < 90) {
+        guard++;
+        var tx = -11 + rng() * 22;
+        var tz = -11 + rng() * 22;
+        var ok = towers.every(function(t) { return Math.hypot(t.x - tx, t.z - tz) > 7.2; });
+        if (ok) {
+          var isCenterRoyal = (towers.length === pCount + activeEnemies.length);
+          var tType = isCenterRoyal ? 'royal' : TOWER_POOL[Math.floor(rng() * TOWER_POOL.length)];
+          towers.push({
+            id: towers.length,
+            x: tx, z: tz,
+            owner: 'neutral',
+            type: tType,
+            units: Math.round(12 + rng() * 14),
+            max: 80,
+            aoeCd: 0,
+            freezeTimer: 0
+          });
+        }
+      }
+
+      // Создаём 3D-меши и HTML-метки для всех башен
+      var labelsLayer = document.getElementById('labelsLayer');
+      towers.forEach(function(t) {
+        buildTower3DMesh(t);
+        var tag = document.createElement('div');
+        tag.className = 'tower-tag';
+        tag.innerHTML = '<div class="tag-pill"></div><div class="tag-sub"></div>';
+        labelsLayer.appendChild(tag);
+        t.domTag = tag;
+      });
+
+      // 4. Каменные стены-преграды
+      if (lvl >= 3) {
+        var wCount = lvl > 45 ? 2 : 1;
+        for (var w = 0; w < wCount; w++) {
+          var wx = -6 + rng() * 12;
+          var wz = -6 + rng() * 12;
+          if (towers.every(function(t) { return Math.hypot(t.x - wx, t.z - wz) > 5.8; })) {
+            var wallMesh = new THREE.Mesh(
+              new THREE.BoxGeometry(1.5, 2.2, 6.5),
+              new THREE.MeshStandardMaterial({ color: biome.wall, roughness: 0.85 })
+            );
+            wallMesh.position.set(wx, 1.1, wz);
+            wallMesh.castShadow = true;
+            wallMesh.receiveShadow = true;
+            levelGroup.add(wallMesh);
+            walls.push({ x: wx, z: wz, halfW: 0.9, halfD: 3.4 });
+          }
+        }
+      }
+
+      // 5. 3D-декор биома (деревья / ледяные пики / скалы)
+      var propMat = new THREE.MeshStandardMaterial({ color: biome.prop, roughness: 0.8 });
+      for (var d = 0; d < 24; d++) {
+        var px = -25 + rng() * 50;
+        var pz = -14 + rng() * 28;
+        if (towers.every(function(t) { return Math.hypot(t.x - px, t.z - pz) > 4.6; })) {
+          var hProp = 1.6 + rng() * 2.2;
+          var cone = new THREE.Mesh(new THREE.ConeGeometry(0.9 + rng() * 0.5, hProp, 7), propMat);
+          cone.position.set(px, hProp / 2, pz);
+          cone.castShadow = true;
+          levelGroup.add(cone);
+        }
+      }
+    }
+
+    function nextLevel() {
+      if (save.stage < 360) save.stage += 1;
+      if (save.stage > save.maxStage) save.maxStage = save.stage;
+      persist();
+      initLevel();
+    }
+
+    // ========================================================
+    // 7. ЗАКЛИНАНИЯ В БОЮ (ОГН. ШАР, ЗАМОРОЗКА, СКОРОСТЬ, СИЛА, ЩИТ)
+    // ========================================================
+    function triggerSpell(key) {
+      if (gameOver) return;
+      var sp = SPELLS[key];
+      if (!sp || sp.timer > 0) return;
+
+      if (sp.targeted) {
+        armedSpell = (armedSpell === key) ? null : key;
+        spellCursorRing.visible = Boolean(armedSpell);
+        spellCursorRing.material.color.setHex(key === 'fireball' ? 0xf97316 : 0x38bdf8);
+      } else {
+        sp.timer = sp.cd;
+        sp.activeTimer = sp.duration;
+        SFX.buff();
+        spawnBurst(0, 1, 0, key === 'speed' ? 0xfacc15 : (key === 'power' ? 0xef4444 : 0x38bdf8), 24);
+      }
+    }
+
+    function castTargetedSpellAt(key, x, z) {
+      var sp = SPELLS[key];
+      if (!sp || sp.timer > 0) return;
+      sp.timer = sp.cd;
+      armedSpell = null;
+      spellCursorRing.visible = false;
+
+      if (key === 'fireball') {
+        SFX.fireball();
+        spawnBurst(x, 0.8, z, 0xf97316, 36);
+        // Сжигаем вражеские отряды в радиусе 5.5
+        for (var i = squads.length - 1; i >= 0; i--) {
+          var s = squads[i];
+          if (s.owner !== 'player' && Math.hypot(s.x - x, s.z - z) <= 5.8) {
+            fxGroup.remove(s.mesh);
+            squads.splice(i, 1);
+          }
+        }
+        // Наносим урон вражеским башням в радиусе
+        towers.forEach(function(t) {
+          if (t.owner !== 'player' && t.owner !== 'neutral' && Math.hypot(t.x - x, t.z - z) <= 5.8) {
+            t.units = Math.max(1, t.units - 14);
+          }
+        });
+      } else if (key === 'freeze') {
+        SFX.freeze();
+        spawnBurst(x, 0.8, z, 0x38bdf8, 30);
+        towers.forEach(function(t) {
+          if (t.owner !== 'player' && Math.hypot(t.x - x, t.z - z) <= 6.5) {
+            t.freezeTimer = 6.5;
+          }
+        });
+        squads.forEach(function(s) {
+          if (s.owner !== 'player' && Math.hypot(s.x - x, s.z - z) <= 6.5) {
+            s.freezeTimer = 6.5;
+          }
+        });
+      }
+    }
+
+    function spawnBurst(x, y, z, colorHex, count) {
+      var geo = new THREE.SphereGeometry(0.32, 6, 6);
+      var mat = new THREE.MeshBasicMaterial({ color: colorHex });
+      for (var i = 0; i < count; i++) {
+        var m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        var ang = Math.random() * Math.PI * 2;
+        var spd = 3 + Math.random() * 9;
+        fxGroup.add(m);
+        particles.push({
+          mesh: m,
+          vx: Math.cos(ang) * spd,
+          vy: 4 + Math.random() * 8,
+          vz: Math.sin(ang) * spd,
+          life: 0.65
+        });
+      }
+    }
+
+    window.addEventListener('keydown', function(e) {
+      if (e.key === '1') triggerSpell('fireball');
+      else if (e.key === '2') triggerSpell('freeze');
+      else if (e.key === '3') triggerSpell('speed');
+      else if (e.key === '4') triggerSpell('power');
+      else if (e.key === '5') triggerSpell('shield');
+    });
+
+    // ========================================================
+    // 8. УПРАВЛЕНИЕ МЫШЬЮ В 3D (МУЛЬТИ-ВЫДЕЛЕНИЕ + КАМЕРА)
+    // ========================================================
+    var raycaster = new THREE.Raycaster();
+    var mouseNDC = new THREE.Vector2();
+    var groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    var isRightRotating = false;
+    var lastMouseX = 0;
+
+    function screenToWorld(clientX, clientY) {
+      mouseNDC.x = (clientX / window.innerWidth) * 2 - 1;
+      mouseNDC.y = -(clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(mouseNDC, camera);
+      var hit = new THREE.Vector3();
+      raycaster.ray.intersectPlane(groundPlane, hit);
+      return hit;
+    }
+
+    function findTowerNear(x, z) {
+      return towers.find(function(t) { return Math.hypot(t.x - x, t.z - z) <= 3.1; });
+    }
+
+    renderer.domElement.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+
+    renderer.domElement.addEventListener('pointerdown', function(e) {
+      initAudio();
+      if (gameOver) return;
+
+      if (e.button === 2) {
+        isRightRotating = true;
+        lastMouseX = e.clientX;
+        return;
+      }
+
+      var pt = screenToWorld(e.clientX, e.clientY);
+      pointerWorld.copy(pt);
+
+      if (armedSpell) {
+        castTargetedSpellAt(armedSpell, pt.x, pt.z);
+        return;
+      }
+
+      var t = findTowerNear(pt.x, pt.z);
+      if (t && t.owner === 'player') {
+        isDragging = true;
+        selectedTowers = [t];
+      }
+    });
+
+    renderer.domElement.addEventListener('pointermove', function(e) {
+      if (isRightRotating) {
+        camAngle -= (e.clientX - lastMouseX) * 0.006;
+        lastMouseX = e.clientX;
+        updateCameraTransform();
+        return;
+      }
+
+      var pt = screenToWorld(e.clientX, e.clientY);
+      pointerWorld.copy(pt);
+
+      if (armedSpell) {
+        spellCursorRing.position.set(pt.x, 0.08, pt.z);
+        return;
+      }
+
+      if (isDragging) {
+        var t = findTowerNear(pt.x, pt.z);
+        if (t && t.owner === 'player' && selectedTowers.indexOf(t) === -1) {
+          selectedTowers.push(t);
+        }
+      }
+    });
+
+    renderer.domElement.addEventListener('pointerup', function(e) {
+      if (isRightRotating) { isRightRotating = false; return; }
+      if (isDragging) {
+        var pt = screenToWorld(e.clientX, e.clientY);
+        var target = findTowerNear(pt.x, pt.z);
+        if (target) {
+          selectedTowers.forEach(function(src) {
+            if (src.id !== target.id) sendTroops(src, target);
+          });
+        }
+        selectedTowers = [];
+        isDragging = false;
+      }
+    });
+
+    renderer.domElement.addEventListener('wheel', function(e) {
+      camDist = Math.max(24, Math.min(62, camDist + e.deltaY * 0.02));
+      camHeight = camDist * 0.82;
+      updateCameraTransform();
+    });
+
+    // ========================================================
+    // 9. ОТПРАВКА ОТРЯДОВ (ШИРОКИЙ БОЕВОЙ СТРОЙ) И БОЕВАЯ ЛОГИКА
+    // ========================================================
+    function sendTroops(from, to) {
+      if (!from || !to || from.id === to.id || from.units < 2 || from.freezeTimer > 0) return;
+      var count = Math.floor(from.units * 0.5);
+      from.units -= count;
+
+      var tSpec = TOWER_TYPES[from.type];
+      var pBonus = getPlayerBonuses();
+      var eMult = DIFFICULTIES[save.diffIndex].enemyMult * (1 + (save.stage - 1) * 0.022);
+      var isPlayer = from.owner === 'player';
+
+      var speed = tSpec.speed * (isPlayer ? pBonus.unitSpd : (1 + (eMult - 1) * 0.2));
+      var power = tSpec.power * (isPlayer ? pBonus.unitAtk : eMult);
+      var baseHp = from.type === 'defense' ? 1.55 : (from.type === 'archer' ? 0.85 : 1.0);
+      var hp = baseHp * (isPlayer ? pBonus.unitDef : eMult);
+
+      var angle = Math.atan2(to.z - from.z, to.x - from.x);
+      var perpX = -Math.sin(angle);
+      var perpZ = Math.cos(angle);
+      var cols = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(count))));
+
+      var f = FACTIONS[from.owner] || FACTIONS.neutral;
+      var unitGeo = new THREE.ConeGeometry(0.36, 1.05, 6);
+      var unitMat = new THREE.MeshStandardMaterial({ color: f.hex, roughness: 0.4 });
+
+      for (var i = 0; i < count; i++) {
+        var row = Math.floor(i / cols);
+        var col = (i % cols) - (cols - 1) / 2;
+        var lat = col * 0.95 + Math.sin(i * 2.1) * 0.2;
+
+        var mesh = new THREE.Mesh(unitGeo, unitMat);
+        mesh.position.set(from.x + perpX * lat, 0.55, from.z + perpZ * lat);
+        mesh.castShadow = true;
+        mesh.visible = (row === 0);
+        fxGroup.add(mesh);
+
+        squads.push({
+          owner: from.owner,
+          type: from.type,
+          mesh: mesh,
+          x: mesh.position.x,
+          z: mesh.position.z,
+          lateral: lat,
+          target: to,
+          speed: speed * (0.96 + (i % 5) * 0.02),
+          power: power,
+          hp: hp,
+          phase: i * 0.8,
+          delay: row * 0.14,
+          freezeTimer: 0
+        });
+      }
+      if (isPlayer) SFX.march();
+    }
+
+    function runAI() {
+      ENEMY_FACTIONS.forEach(function(faction) {
+        var myTowers = towers.filter(function(t) { return t.owner === faction && t.units >= 15 && t.freezeTimer <= 0; });
+        if (!myTowers.length) return;
+        var source = myTowers[Math.floor(Math.random() * myTowers.length)];
+        var targets = towers
+          .filter(function(t) { return t.owner !== faction; })
+          .sort(function(a, b) {
+            return (a.units + Math.hypot(a.x - source.x, a.z - source.z) * 0.5) -
+                   (b.units + Math.hypot(b.x - source.x, b.z - source.z) * 0.5);
+          });
+
+        if (targets.length && source.units > targets[0].units * 0.9) {
+          sendTroops(source, targets[0]);
+        }
+      });
+    }
+
+    function update(dt) {
+      animTime += dt;
+      if (gameOver) return;
+
+      timeLeft -= dt;
+      if (timeLeft <= 0) { timeLeft = 0; finishGame(false); }
+      var mins = String(Math.floor(timeLeft / 60)).padStart(2, '0');
+      var secs = String(Math.floor(timeLeft % 60)).padStart(2, '0');
+      document.getElementById('timerText').innerText = '⏱ ' + mins + ':' + secs;
+
+      // Обновление таймеров заклинаний
+      Object.keys(SPELLS).forEach(function(k) {
+        var sp = SPELLS[k];
+        if (sp.timer > 0) sp.timer = Math.max(0, sp.timer - dt);
+        if (sp.activeTimer > 0) sp.activeTimer = Math.max(0, sp.activeTimer - dt);
+
+        var slot = document.getElementById('spell_' + k);
+        var mask = document.getElementById('cd_' + k);
+        slot.classList.toggle('on-cd', sp.timer > 0);
+        slot.classList.toggle('armed', armedSpell === k);
+        slot.classList.toggle('active-buff', sp.activeTimer > 0);
+        if (sp.timer > 0) mask.innerText = Math.ceil(sp.timer);
+      });
+
+      var pBonus = getPlayerBonuses();
+      var speedSpellMult = SPELLS.speed.activeTimer > 0 ? 1.7 : 1.0;
+      var powerSpellMult = SPELLS.power.activeTimer > 0 ? 1.85 : 1.0;
+      var shieldSpellMult = SPELLS.shield.activeTimer > 0 ? 0.25 : 1.0;
+      var eMult = DIFFICULTIES[save.diffIndex].enemyMult * (1 + (save.stage - 1) * 0.02);
+
+      // Обновление башен и их эволюции
+      towers.forEach(function(t) {
+        var spec = TOWER_TYPES[t.type];
+        var isPlayer = t.owner === 'player';
+
+        if (t.freezeTimer > 0) t.freezeTimer = Math.max(0, t.freezeTimer - dt);
+        if (t.iceBlock) t.iceBlock.visible = t.freezeTimer > 0;
+        if (t.shieldDome) t.shieldDome.visible = isPlayer && SPELLS.shield.activeTimer > 0;
+        if (t.selRing) t.selRing.visible = selectedTowers.indexOf(t) !== -1;
+
+        // Вращение кристалла у Магов
+        if (t.crystalMesh) t.crystalMesh.rotation.y += dt * 2.2;
+
+        // Рост гарнизона до жёсткого лимита 80 человек
+        if (t.owner !== 'neutral' && t.freezeTimer <= 0 && t.units < 80) {
+          var spdMult = isPlayer ? (pBonus.towerSpd * speedSpellMult) : eMult;
+          t.units = Math.min(80, t.units + spec.regen * spdMult * dt);
+        }
+
+        // Перестройка 3D-формы башни при смене владельца или эволюции (15 / 35 / 60 юнитов)
+        var curTier = getEvolutionTier(t.units);
+        if (curTier !== t.builtTier || t.owner !== t.builtOwner) {
+          buildTower3DMesh(t);
+        }
+
+        // Обновление радиуса Королевской AoE-башни (растёт пропорционально до 80 юнитов)
+        if (t.type === 'royal' && t.aoeRing) {
+          var aoeR = getRoyalAoeRadius(t);
+          var baseR = TOWER_TYPES.royal.baseAoe;
+          var scaleRing = aoeR / baseR;
+          t.aoeRing.scale.set(scaleRing, scaleRing, 1);
+
+          if (t.owner !== 'neutral' && t.freezeTimer <= 0) {
+            t.aoeCd -= dt;
+            if (t.aoeCd <= 0) {
+              var targetsInAoe = squads.filter(function(s) {
+                return s.delay <= 0 && s.owner !== t.owner && Math.hypot(s.x - t.x, s.z - t.z) <= aoeR;
+              });
+              if (targetsInAoe.length > 0) {
+                t.aoeCd = 1.65;
+                var hitUnit = targetsInAoe[0];
+                var aoeDmg = 1.15 * (isPlayer ? pBonus.towerAtk * powerSpellMult : eMult);
+                SFX.aoe();
+                spawnBurst(hitUnit.x, 0.7, hitUnit.z, 0xfbbf24, 14);
+
+                for (var j = squads.length - 1; j >= 0; j--) {
+                  var sj = squads[j];
+                  if (sj.delay <= 0 && sj.owner !== t.owner && Math.hypot(sj.x - hitUnit.x, sj.z - hitUnit.z) <= 3.6) {
+                    sj.hp -= aoeDmg;
+                    if (sj.hp <= 0) {
+                      fxGroup.remove(sj.mesh);
+                      squads.splice(j, 1);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      });
+
+      // Движение отрядов
+      for (var k = squads.length - 1; k >= 0; k--) {
+        var s = squads[k];
+        if (s.delay > 0) {
+          s.delay -= dt;
+          if (s.delay <= 0) s.mesh.visible = true;
+          continue;
+        }
+        if (s.freezeTimer > 0) {
+          s.freezeTimer = Math.max(0, s.freezeTimer - dt);
+          continue;
+        }
+
+        var dx = s.target.x - s.x;
+        var dy = s.target.z - s.z;
+        var dist = Math.hypot(dx, dy);
+
+        if (dist < 2.2) {
+          if (s.target.owner === s.owner) {
+            s.target.units = Math.min(80, s.target.units + 1);
+          } else {
+            var targetIsPlayer = s.target.owner === 'player';
+            var armorMult = targetIsPlayer ? pBonus.towerDef : eMult;
+            var targetDef = (TOWER_TYPES[s.target.type].defense / armorMult) * (targetIsPlayer ? shieldSpellMult : 1.0);
+            var atkMult = (s.owner === 'player') ? powerSpellMult : 1.0;
+            s.target.units -= s.power * atkMult * targetDef;
+
+            if (s.target.units <= 0) {
+              s.target.owner = s.owner;
+              s.target.units = Math.min(80, Math.max(1, Math.abs(s.target.units)));
+              if (s.owner === 'player') SFX.capture();
+              spawnBurst(s.target.x, 1.5, s.target.z, FACTIONS[s.owner].hex, 18);
+            }
+          }
+          fxGroup.remove(s.mesh);
+          squads.splice(k, 1);
+        } else {
+          var moveSpd = s.speed * (s.owner === 'player' ? speedSpellMult : 1.0);
+          var funnel = Math.min(1, dist / 6.5);
+          var perpX = -dy / dist;
+          var perpZ = dx / dist;
+          var aimX = s.target.x + perpX * (s.lateral * funnel);
+          var aimZ = s.target.z + perpZ * (s.lateral * funnel);
+
+          var adx = aimX - s.x;
+          var adz = aimZ - s.z;
+          var adist = Math.max(0.1, Math.hypot(adx, adz));
+
+          var vx = (adx / adist) * moveSpd * dt;
+          var vz = (adz / adist) * moveSpd * dt;
+
+          // Обход стен-преград
+          walls.forEach(function(w) {
+            if (Math.abs((s.x + vx) - w.x) < w.halfW + 0.5 && Math.abs((s.z + vz) - w.z) < w.halfD + 0.5) {
+              vx *= 0.2;
+              vz += (s.z < w.z ? -1 : 1) * moveSpd * dt;
+            }
+          });
+
+          s.x += vx;
+          s.z += vz;
+          s.mesh.position.set(s.x, 0.55 + Math.abs(Math.sin(animTime * 15 + s.phase)) * 0.25, s.z);
+        }
+      }
+
+      // Анимация 3D-частиц взрывов
+      for (var p = particles.length - 1; p >= 0; p--) {
+        var pt = particles[p];
+        pt.life -= dt;
+        pt.vy -= 18 * dt;
+        pt.mesh.position.x += pt.vx * dt;
+        pt.mesh.position.y += pt.vy * dt;
+        pt.mesh.position.z += pt.vz * dt;
+        if (pt.life <= 0) {
+          fxGroup.remove(pt.mesh);
+          particles.splice(p, 1);
+        }
+      }
+
+      aiTimer += dt;
+      if (aiTimer >= 2.1) { aiTimer = 0; runAI(); }
+
+      var playerAlive = towers.some(function(t) { return t.owner === 'player'; }) || squads.some(function(s) { return s.owner === 'player'; });
+      var enemiesAlive = towers.some(function(t) { return t.owner !== 'player' && t.owner !== 'neutral'; }) || squads.some(function(s) { return s.owner !== 'player'; });
+
+      if (!playerAlive) finishGame(false);
+      else if (!enemiesAlive) finishGame(true);
+    }
+
+    function finishGame(win) {
+      gameOver = true;
+      if (win) {
+        SFX.win();
+        if (save.stage === save.maxStage && save.maxStage < 360) save.maxStage += 1;
+      } else {
+        SFX.lose();
+      }
+      var reward = win ? Math.round((85 + save.stage * 18) * DIFFICULTIES[save.diffIndex].goldMult) : 20;
+      save.gold += reward;
+      persist();
+      syncHUD();
+
+      document.getElementById('endTitle').innerText = win ? '🏆 Победа!' : '💀 Поражение';
+      document.getElementById('endDesc').innerText = win
+        ? 'Уровень ' + save.stage + ' пройден! Награда: +' + reward + ' 🪙'
+        : 'Утешительная награда: +' + reward + ' 🪙. Прокачай армию!';
+      document.getElementById('endModal').style.display = 'flex';
+    }
+
+    // ========================================================
+    // 10. СИНХРОНИЗАЦИЯ HTML-МЕТОК И ЛИНИЙ ПРИКАЗОВ С 3D-КАМЕРОЙ
+    // ========================================================
+    function syncOverlayUI() {
+      // Линии от выделенных башен к курсору
+      while (orderLinesGroup.children.length) orderLinesGroup.remove(orderLinesGroup.children[0]);
+      if (isDragging && selectedTowers.length > 0) {
+        var lineMat = new THREE.LineBasicMaterial({ color: 0x60a5fa });
+        selectedTowers.forEach(function(src) {
+          var pts = [new THREE.Vector3(src.x, 0.3, src.z), new THREE.Vector3(pointerWorld.x, 0.3, pointerWorld.z)];
+          var geo = new THREE.BufferGeometry().setFromPoints(pts);
+          orderLinesGroup.add(new THREE.Line(geo, lineMat));
+        });
+      }
+
+      // Проекция 3D-координат башен в 2D-экран для чётких цифр гарнизона
+      var proj = new THREE.Vector3();
+      towers.forEach(function(t) {
+        if (!t.domTag) return;
+        var tier = getEvolutionTier(t.units);
+        proj.set(t.x, 3.4 + tier * 0.9, t.z);
+        proj.project(camera);
+
+        var sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
+        var sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
+
+        t.domTag.style.left = sx + 'px';
+        t.domTag.style.top = sy + 'px';
+
+        var pill = t.domTag.children[0];
+        var sub = t.domTag.children[1];
+        pill.style.background = (FACTIONS[t.owner] || FACTIONS.neutral).css;
+        pill.innerText = Math.floor(t.units) + (t.units >= 80 ? ' MAX' : '');
+        sub.innerText = TOWER_TYPES[t.type].label + ' ★' + tier;
+      });
+    }
+
+    function loop(now) {
+      var dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      update(dt);
+      syncOverlayUI();
+      renderer.render(scene, camera);
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener('resize', function() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    initLevel();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
